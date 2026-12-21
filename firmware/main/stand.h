@@ -423,7 +423,7 @@ uint32_t stand_range_length(uint32_t offset, uint32_t size, uint32_t capacity, u
  * reports whether it has an address (IPv4 or global IPv6). */
 typedef struct {
   StandNetwork target; /* the network joined or being joined */
-  bool has_test, addressed;
+  bool has_test, addressed, scanning;
   /* Local times: when the stand began to join `target` or lost its address
    * there, and the next scan. */
   int64_t since, scan_at, join_at;
@@ -442,6 +442,18 @@ void stand_wifi_address(StandWifi *w, bool addressed, int64_t local);
 StandNetwork stand_wifi_check(StandWifi *w, int64_t local);
 void stand_wifi_dropped(StandWifi *w, int64_t local);
 bool stand_wifi_connect_due(StandWifi *w, bool associated, bool scanning, int64_t local);
+
+typedef struct {
+  bool dropped, associated, addressed, scan_done, sees_venue;
+} StandWifiEvents;
+
+typedef struct {
+  StandNetwork join, online;
+  bool connect;
+} StandWifiAction;
+
+StandWifiAction stand_wifi_step(StandWifi *w, StandWifiEvents events,
+                                bool (*scan_venue)(void), int64_t local);
 
 /* The setup hotspot's channel, by the venue's access-point rules: 1, 5 or 9
  * (at 20 MHz), whichever the fewest of the `n` access points heard overlap,

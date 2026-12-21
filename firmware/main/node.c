@@ -279,8 +279,12 @@ static bool venue_settings(void) {
     }
   return true;
 }
+static bool scan_venue(void) {
+  wifi_scan_config_t scan = {.ssid = (uint8_t *)VENUE_SSID};
+  return esp_wifi_scan_start(&scan, false) == ESP_OK;
+}
 static void network_task(void *arg) {
-  bool scanning = false, venue = venue_settings();
+  bool (*scan)(void) = venue_settings() ? scan_venue : NULL;
   StandButton boot_button = {0};
 #if CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT
   int64_t trial_retry_at = 0;
@@ -313,38 +317,22 @@ static void network_task(void *arg) {
     if (stand_button(&boot_button, gpio_get_level(GPIO_NUM_9) == 0, t) &&
         stand_setup_allowed(has_key, pending_firmware))
       wifi_setup_request(store);
-    if (dropped) {
-      dropped = false;
-      stand_wifi_dropped(&wifi, t);
-    }
-    bool ipv4 = has_ipv4, ipv6 = global_ipv6(NULL), online = ipv4 || ipv6;
-    stand_wifi_address(&wifi, online, t);
-    StandNetwork next = stand_wifi_check(&wifi, t);
-    if (scan_done) {
-      scan_done = scanning = false;
-      StandNetwork seen = stand_wifi_scanned(&wifi, sees_venue(), t);
-      if (seen != STAND_NETWORK_NONE)
-        next = seen;
-    } else if (!scanning && stand_wifi_scan_due(&wifi, t)) {
-      wifi_scan_config_t scan = {.ssid = (uint8_t *)VENUE_SSID};
-      /* Without its settings, 40C3 can't be joined: as good as not seen. */
-      if (!venue)
-        next = stand_wifi_scanned(&wifi, false, t);
-      else
-        scanning = esp_wifi_scan_start(&scan, false) == ESP_OK;
-    }
-    if (next != STAND_NETWORK_NONE) {
-      join(next);
-      ipv4 = ipv6 = online = false;
-    } else if (stand_wifi_connect_due(&wifi, associated, scanning, t)) {
+    bool ipv4 = has_ipv4, ipv6 = global_ipv6(NULL);
+    bool done = atomic_exchange(&scan_done, false);
+    StandWifiEvents events = {.dropped = atomic_exchange(&dropped, false),
+                              .associated = associated, .addressed = ipv4 || ipv6,
+                              .scan_done = done, .sees_venue = done && sees_venue()};
+    StandWifiAction action = stand_wifi_step(&wifi, events, scan, t);
+    if (action.join != STAND_NETWORK_NONE)
+      join(action.join);
+    else if (action.connect)
       esp_wifi_connect();
-    }
-    if (online && wifi.target == STAND_NETWORK_TEST)
+    if (action.online == STAND_NETWORK_TEST)
       wifi_setup_confirm(store, &network);
-    StandDns dns = online ? dns_source() : STAND_DNS_NONE;
+    StandDns dns = action.online ? dns_source() : STAND_DNS_NONE;
     xSemaphoreTake(mutex, portMAX_DELAY);
-    stand_network(&stand, online ? wifi.target : STAND_NETWORK_NONE);
-    if (online)
+    stand_network(&stand, action.online);
+    if (action.online)
       stand_addresses(&stand, ipv4, ipv6, dns);
     xSemaphoreGive(mutex);
     vTaskDelay(pdMS_TO_TICKS(250));

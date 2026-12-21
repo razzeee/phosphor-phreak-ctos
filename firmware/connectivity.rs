@@ -134,6 +134,7 @@ pub(super) struct Wifi {
     target: u32,
     has_test: bool,
     addressed: bool,
+    scanning: bool,
     since: i64,
     scan_at: i64,
     join_at: i64,
@@ -158,6 +159,7 @@ extern "C" fn stand_wifi_init(out: &mut MaybeUninit<Wifi>, has_test: bool, local
         target: NONE,
         has_test,
         addressed: false,
+        scanning: false,
         since: 0,
         scan_at: local,
         join_at: 0,
@@ -223,6 +225,55 @@ extern "C" fn stand_wifi_connect_due(
     }
     wifi.join_at = local + ATTEMPT_US;
     true
+}
+
+#[repr(C)]
+struct WifiEvents {
+    dropped: bool,
+    associated: bool,
+    addressed: bool,
+    scan_done: bool,
+    sees_venue: bool,
+}
+
+#[repr(C)]
+struct WifiAction {
+    join: u32,
+    online: u32,
+    connect: bool,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stand_wifi_step(
+    wifi: &mut Wifi,
+    events: WifiEvents,
+    scan_venue: Option<extern "C" fn() -> bool>,
+    local: i64,
+) -> WifiAction {
+    if events.dropped {
+        stand_wifi_dropped(wifi, local);
+    }
+    stand_wifi_address(wifi, events.addressed, local);
+    let mut join = stand_wifi_check(wifi, local);
+    if events.scan_done {
+        wifi.scanning = false;
+        let seen = stand_wifi_scanned(wifi, scan_venue.is_some() && events.sees_venue, local);
+        if seen != NONE {
+            join = seen;
+        }
+    } else if !wifi.scanning && stand_wifi_scan_due(wifi, local) {
+        if let Some(scan) = scan_venue {
+            wifi.scanning = scan();
+        } else {
+            join = stand_wifi_scanned(wifi, false, local);
+        }
+    }
+    WifiAction {
+        join,
+        online: if wifi.addressed { wifi.target } else { NONE },
+        connect: join == NONE
+            && stand_wifi_connect_due(wifi, events.associated, wifi.scanning, local),
+    }
 }
 
 #[repr(C)]

@@ -7,7 +7,7 @@ from stand_harness import ROOT
 
 
 class StandABI(unittest.TestCase):
-    def test_shell_and_rust_share_state_and_reinitialization_clears_it(self):
+    def run_shell(self, source):
         firmware = ROOT / "firmware"
         with tempfile.TemporaryDirectory() as tmp:
             program = Path(tmp) / "stand"
@@ -15,7 +15,64 @@ class StandABI(unittest.TestCase):
                 ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(firmware / "main"),
                  "-x", "c", "-", "-L", str(firmware), "-lphosphor", f"-Wl,-rpath,{firmware}",
                  "-o", str(program)],
-                check=True, text=True, input="""
+                check=True, text=True, input=source)
+            subprocess.run([program], check=True)
+
+    def test_wifi_task_retries_scans_and_clears_the_old_address_when_switching(self):
+        self.run_shell("""
+#include "stand.h"
+#include <assert.h>
+
+static int scans;
+static bool scan(void) { return ++scans > 1; }
+
+int main(void) {
+  StandWifi wifi;
+  stand_wifi_init(&wifi, true, 0);
+  StandWifiEvents events = {0};
+  StandWifiAction action = stand_wifi_step(&wifi, events, scan, 0);
+  assert(scans == 1 && !wifi.scanning && !action.join && !action.connect);
+  stand_wifi_step(&wifi, events, scan, 250000);
+  stand_wifi_step(&wifi, events, scan, 500000);
+  assert(scans == 2 && wifi.scanning);
+  events.scan_done = true;
+  action = stand_wifi_step(&wifi, events, scan, 1000000);
+  assert(action.join == STAND_NETWORK_TEST && !action.online && !action.connect);
+  events.scan_done = false;
+  events.dropped = true;
+  action = stand_wifi_step(&wifi, events, scan, 3000000);
+  assert(!action.connect);
+  events.dropped = false;
+  assert(stand_wifi_step(&wifi, events, scan, 5000000).connect);
+  events.associated = events.addressed = true;
+  action = stand_wifi_step(&wifi, events, scan, 301000000);
+  assert(scans == 3 && action.online == STAND_NETWORK_TEST && !action.connect);
+  events.scan_done = events.sees_venue = true;
+  action = stand_wifi_step(&wifi, events, scan, 302000000);
+  assert(action.join == STAND_NETWORK_40C3 && !action.online && !action.connect);
+  events = (StandWifiEvents){0};
+  action = stand_wifi_step(&wifi, events, scan, 362000000);
+  assert(action.join == STAND_NETWORK_TEST && !action.connect);
+}
+""")
+
+    def test_refused_venue_settings_prevent_join_even_with_a_scan_result(self):
+        self.run_shell("""
+#include "stand.h"
+#include <assert.h>
+
+int main(void) {
+  StandWifi wifi;
+  stand_wifi_init(&wifi, true, 0);
+  StandWifiEvents events = {0};
+  assert(stand_wifi_step(&wifi, events, NULL, 0).join == STAND_NETWORK_TEST);
+  events.scan_done = events.sees_venue = true;
+  assert(!stand_wifi_step(&wifi, events, NULL, 1000000).join);
+}
+""")
+
+    def test_shell_and_rust_share_state_and_reinitialization_clears_it(self):
+        self.run_shell("""
 #include "stand.h"
 #include <assert.h>
 #include <string.h>
@@ -45,4 +102,3 @@ int main(void) {
   assert(!stand.connection.ipv4 && !stand.connection.network);
 }
 """)
-            subprocess.run([program], check=True)
